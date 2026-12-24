@@ -6,6 +6,7 @@
  * gene constraint, and population genetics data via GraphQL API.
  */
 
+import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
@@ -55,6 +56,7 @@ async function gql(query: string, variables: Record<string, unknown>): Promise<a
     throw new Error(res.data.errors.map((e: any) => e.message).join('; '));
   }
 
+  if (!res.data?.data || typeof res.data.data !== 'object') throw new Error('Invalid gnomAD response');
   return res.data.data;
 }
 
@@ -216,19 +218,19 @@ async function getGeneConstraint(args: Record<string, unknown>) {
       ? {
           loeuf: constraint.oe_lof_upper,
           loeuf_interpretation:
-            constraint.oe_lof_upper !== null && constraint.oe_lof_upper < 0.35
+            !Number.isFinite(constraint.oe_lof_upper) ? null : constraint.oe_lof_upper < 0.35
               ? 'Loss-of-function intolerant (haploinsufficient)'
-              : constraint.oe_lof_upper !== null && constraint.oe_lof_upper < 0.6
+              : constraint.oe_lof_upper < 0.6
               ? 'Moderately constrained against LoF'
               : 'Tolerant of loss-of-function variation',
           pLI_interpretation:
-            constraint.pLI !== null && constraint.pLI > 0.9
+            !Number.isFinite(constraint.pLI) ? null : constraint.pLI > 0.9
               ? 'Extremely LoF intolerant (pLI > 0.9)'
-              : constraint.pLI !== null && constraint.pLI > 0.5
+              : constraint.pLI > 0.5
               ? 'Likely LoF intolerant'
               : 'LoF tolerant',
           missense_interpretation:
-            constraint.mis_z !== null && constraint.mis_z > 3.09
+            !Number.isFinite(constraint.mis_z) ? null : constraint.mis_z > 3.09
               ? 'Significantly constrained against missense'
               : 'Not significantly constrained against missense',
         }
@@ -281,6 +283,7 @@ async function searchVariantsByRegion(args: Record<string, unknown>) {
   const chrom = args.chrom as string | undefined;
   const start = args.start as number | undefined;
   const stop = args.stop as number | undefined;
+  if (start !== undefined && stop !== undefined && start > stop) return err('start must not exceed stop');
   if (!chrom || start === undefined || stop === undefined)
     return err('chrom, start, and stop are required');
 
@@ -341,12 +344,13 @@ async function getStructuralVariants(args: Record<string, unknown>) {
 
   const referenceGenome = (args.reference_genome as string) || 'GRCh38';
 
+  const dataset = referenceGenome === 'GRCh37' ? 'gnomad_sv_r2_1' : 'gnomad_sv_r4';
   const query = `
-    query($gene_symbol: String!, $reference_genome: ReferenceGenomeId!) {
+    query($gene_symbol: String!, $reference_genome: ReferenceGenomeId!, $dataset: StructuralVariantDatasetId!) {
       gene(gene_symbol: $gene_symbol, reference_genome: $reference_genome) {
         gene_id
         symbol
-        structural_variants {
+        structural_variants(dataset: $dataset) {
           variant_id
           type
           chrom
@@ -360,13 +364,15 @@ async function getStructuralVariants(args: Record<string, unknown>) {
     }
   `;
 
-  const data = await gql(query, { gene_symbol: gene, reference_genome: referenceGenome });
+  const data = await gql(query, { gene_symbol: gene, reference_genome: referenceGenome, dataset });
   if (!data.gene) return err(`Gene ${gene} not found`);
 
-  const svs = data.gene.structural_variants || [];
+  const svs = data.gene.structural_variants;
+  if (!Array.isArray(svs)) return err('Invalid gnomAD structural variant response');
   return txt({
     gene_id: data.gene.gene_id,
     symbol: data.gene.symbol,
+    dataset,
     total_structural_variants: svs.length,
     structural_variants: svs,
   });
@@ -453,6 +459,7 @@ async function batchGeneConstraint(args: Record<string, unknown>) {
     }
   }
 
+  if (!results.length) return err(errors.join('; '));
   return txt({
     total_requested: genes.length,
     total_returned: results.length,
@@ -530,13 +537,6 @@ async function filterRareVariants(args: Record<string, unknown>) {
   });
 }
 
-function getVariantCooccurrence() {
-  return err(
-    'Variant co-occurrence data is not available via the gnomAD GraphQL API. ' +
-      'Please use the gnomAD browser directly at https://gnomad.broadinstitute.org to explore variant co-occurrence.',
-  );
-}
-
 // ---------------------------------------------------------------------------
 // Server setup
 // ---------------------------------------------------------------------------
@@ -551,7 +551,6 @@ const METHODS = [
   'get_gene_info',
   'batch_gene_constraint',
   'filter_rare_variants',
-  'get_variant_cooccurrence',
 ] as const;
 
 const server = new Server(
@@ -559,7 +558,7 @@ const server = new Server(
   { capabilities: { tools: {} } },
 );
 
-server.setRequestHandler(ListToolsRequestSchema, async () => ({
+const catalog = {
   tools: [
     {
       name: 'gnomad_data',
@@ -581,53 +580,57 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
               'get_gene_info - Get basic gene info (coordinates, strand, transcripts)',
               'batch_gene_constraint - Get constraint scores for multiple genes (max 20)',
               'filter_rare_variants - Get variants in a gene filtered by max allele frequency',
-              'get_variant_cooccurrence - NOT AVAILABLE via API (directs to gnomAD browser)',
             ].join('\n'),
           },
           variant_id: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'Variant ID in chrom-pos-ref-alt format (e.g., "17-43094692-G-A"). For get_variant, get_population_frequencies.',
           },
           gene: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description:
               'Gene symbol (e.g., BRCA1, TP53). For get_gene_variants, get_gene_constraint, get_structural_variants, get_gene_info, filter_rare_variants.',
           },
           genes: {
             type: 'array',
-            items: { type: 'string' },
+            items: { type: 'string', pattern: '\\S' },
+            minItems: 1, maxItems: 20,
             description: 'Array of gene symbols for batch_gene_constraint (max 20).',
           },
           chrom: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'Chromosome (e.g., "17"). For search_variants_by_region.',
           },
           start: {
-            type: 'integer',
+            type: 'integer', minimum: 1,
             description: 'Region start position. For search_variants_by_region.',
           },
           stop: {
-            type: 'integer',
+            type: 'integer', minimum: 1,
             description: 'Region stop position. For search_variants_by_region.',
           },
           dataset: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'gnomAD dataset: gnomad_r4 (default), gnomad_r3, gnomad_r2_1.',
           },
           reference_genome: {
-            type: 'string',
+            type: 'string', pattern: '\\S',
             description: 'Reference genome: GRCh38 (default) or GRCh37.',
           },
           max_af: {
-            type: 'number',
+            type: 'number', minimum: 0, maximum: 1,
             description: 'Max allele frequency filter for filter_rare_variants (default: 0.001).',
           },
         },
         required: ['method'],
+        additionalProperties: false,
       },
     },
   ],
-}));
+};
+
+const validate = new AjvJsonSchemaValidator().getValidator(catalog.tools[0].inputSchema);
+server.setRequestHandler(ListToolsRequestSchema, async () => catalog);
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   if (request.params.name !== 'gnomad_data') {
@@ -635,6 +638,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   }
 
   const args = (request.params.arguments ?? {}) as Record<string, unknown>;
+  const check = validate(args);
+  if (!check.valid) return err(check.errorMessage);
   const method = args.method as string;
 
   try {
@@ -657,8 +662,6 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         return await batchGeneConstraint(args);
       case 'filter_rare_variants':
         return await filterRareVariants(args);
-      case 'get_variant_cooccurrence':
-        return getVariantCooccurrence();
       default:
         return err(`Unknown method: ${method}. Valid: ${METHODS.join(', ')}`);
     }
