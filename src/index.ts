@@ -94,7 +94,7 @@ async function getVariant(args: Record<string, unknown>) {
           gene_symbol
           gene_id
           transcript_id
-          consequence
+          consequence: major_consequence
           lof
           lof_filter
           lof_flags
@@ -107,7 +107,6 @@ async function getVariant(args: Record<string, unknown>) {
           value
           flags
         }
-        clinvar_variation_id
       }
     }
   `;
@@ -115,6 +114,11 @@ async function getVariant(args: Record<string, unknown>) {
   const data = await gql(query, { variantId, dataset });
   if (!data.variant) return err(`Variant ${variantId} not found in dataset ${dataset}`);
   return txt(data.variant);
+}
+
+// Summary queries return a single consequence. Keep the array contract used by clients.
+function withConsequences({ transcript_consequence, ...variant }: any) {
+  return { ...variant, transcript_consequences: transcript_consequence ? [transcript_consequence] : [] };
 }
 
 async function getGeneVariants(args: Record<string, unknown>) {
@@ -144,8 +148,8 @@ async function getGeneVariants(args: Record<string, unknown>) {
             an
             af
           }
-          transcript_consequences {
-            consequence
+          transcript_consequence {
+            consequence: major_consequence
             lof
             lof_flags
             is_canonical
@@ -170,7 +174,7 @@ async function getGeneVariants(args: Record<string, unknown>) {
     total_variants: totalCount,
     showing: limited.length,
     truncated,
-    variants: limited,
+    variants: limited.map(withConsequences),
   });
 }
 
@@ -256,7 +260,6 @@ async function getPopulationFrequencies(args: Record<string, unknown>) {
             id
             ac
             an
-            af
           }
         }
         genome {
@@ -267,7 +270,6 @@ async function getPopulationFrequencies(args: Record<string, unknown>) {
             id
             ac
             an
-            af
           }
         }
       }
@@ -276,6 +278,12 @@ async function getPopulationFrequencies(args: Record<string, unknown>) {
 
   const data = await gql(query, { variantId, dataset });
   if (!data.variant) return err(`Variant ${variantId} not found in dataset ${dataset}`);
+  for (const cohort of [data.variant.exome, data.variant.genome]) {
+    for (const population of cohort?.populations ?? []) {
+      const { ac, an } = population;
+      population.af = Number.isFinite(ac) && an > 0 ? ac / an : null;
+    }
+  }
   return txt(data.variant);
 }
 
@@ -308,8 +316,8 @@ async function searchVariantsByRegion(args: Record<string, unknown>) {
             an
             af
           }
-          transcript_consequences {
-            consequence
+          transcript_consequence {
+            consequence: major_consequence
             gene_symbol
             lof
             is_canonical
@@ -334,7 +342,7 @@ async function searchVariantsByRegion(args: Record<string, unknown>) {
     total_variants: totalCount,
     showing: limited.length,
     truncated,
-    variants: limited,
+    variants: limited.map(withConsequences),
   });
 }
 
@@ -496,8 +504,8 @@ async function filterRareVariants(args: Record<string, unknown>) {
             an
             af
           }
-          transcript_consequences {
-            consequence
+          transcript_consequence {
+            consequence: major_consequence
             lof
             lof_flags
             is_canonical
@@ -533,7 +541,7 @@ async function filterRareVariants(args: Record<string, unknown>) {
     rare_variants_found: totalCount,
     showing: limited.length,
     truncated,
-    variants: limited,
+    variants: limited.map(withConsequences),
   });
 }
 
@@ -571,7 +579,7 @@ const catalog = {
             type: 'string',
             enum: METHODS as unknown as string[],
             description: [
-              'get_variant - Get variant details by ID (e.g., "17-43094692-G-A"): frequencies, consequences, LoF, ClinVar',
+              'get_variant - Get variant details by ID (e.g., "17-43094692-G-A"): frequencies, consequences, LoF',
               'get_gene_variants - Get all variants in a gene with frequencies and consequences',
               'get_gene_constraint - Get constraint scores (pLI, LOEUF, o/e ratios, z-scores)',
               'get_population_frequencies - Get per-population allele frequencies for a variant',

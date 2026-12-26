@@ -47,3 +47,18 @@ test('selects the structural dataset for the requested reference', async () => {
   assert.equal(current.dataset, 'gnomad_sv_r4');
   assert.equal(previous.dataset, 'gnomad_sv_r2_1');
 });
+
+test('uses supported variant fields and preserves summary arrays', async () => {
+  const variant_id = '1-10-A-G';
+  assert.equal((await call('get_variant', { variant_id })).variant_id, variant_id);
+  const { exome } = await call('get_population_frequencies', { variant_id });
+  assert.deepEqual(exome.populations.map(row => row.af), [0.25, null]);
+  for (const [method, args] of [
+    ['get_gene_variants', { gene: 'example' }],
+    ['filter_rare_variants', { gene: 'example', max_af: 0.01 }],
+    ['search_variants_by_region', { chrom: '1', start: 1, stop: 100 }],
+  ]) {
+    const result = await call(method, args);
+    assert.equal(result.variants[0].transcript_consequences[0].consequence, 'example');
+  }
+});
