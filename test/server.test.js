@@ -62,3 +62,7 @@ test('uses supported variant fields and preserves summary arrays', async () => {
     assert.equal(result.variants[0].transcript_consequences[0].consequence, 'example');
   }
 });
+
+test('rejects an invalid provider record', async () => {
+  await assert.rejects(call('get_gene_variants', { gene: 'INCOMPLETE' }), /Missing gnomAD variants/i);
+});

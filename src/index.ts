@@ -162,7 +162,8 @@ async function getGeneVariants(args: Record<string, unknown>) {
   const data = await gql(query, { gene_symbol: gene, reference_genome: referenceGenome, dataset });
   if (!data.gene) return err(`Gene ${gene} not found`);
 
-  const variants = data.gene.variants || [];
+  if (!Array.isArray(data.gene.variants)) return err('Missing gnomAD variants');
+  const variants = data.gene.variants;
   const totalCount = variants.length;
   const truncated = totalCount > 500;
   const limited = truncated ? variants.slice(0, 500) : variants;
@@ -330,7 +331,8 @@ async function searchVariantsByRegion(args: Record<string, unknown>) {
   const data = await gql(query, { chrom, start, stop, reference_genome: referenceGenome, dataset });
   if (!data.region) return err(`Region ${chrom}:${start}-${stop} not found`);
 
-  const variants = data.region.variants || [];
+  if (!Array.isArray(data.region.variants)) return err('Missing gnomAD variants');
+  const variants = data.region.variants;
   const totalCount = variants.length;
   const truncated = totalCount > 500;
   const limited = truncated ? variants.slice(0, 500) : variants;
@@ -518,7 +520,8 @@ async function filterRareVariants(args: Record<string, unknown>) {
   const data = await gql(query, { gene_symbol: gene, reference_genome: referenceGenome, dataset });
   if (!data.gene) return err(`Gene ${gene} not found`);
 
-  const allVariants = data.gene.variants || [];
+  if (!Array.isArray(data.gene.variants)) return err('Missing gnomAD variants');
+  const allVariants = data.gene.variants;
 
   // Filter by max AF: check both exome and genome AF
   const filtered = allVariants.filter((v: any) => {

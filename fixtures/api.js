@@ -1,6 +1,7 @@
 import axios from 'axios';
 
 axios.defaults.adapter = async config => {
+  if (JSON.parse(config.data).variables.gene_symbol === 'INCOMPLETE') return { config, data: { data: { gene: { gene_id: 'example', symbol: 'INCOMPLETE' } } } };
   const { variables, query } = JSON.parse(config.data);
   if (variables.variantId) {
     if (/clinvar_variation_id|populations\s*\{[^}]*\baf\b/.test(query)) throw new Error('Unsupported field');
